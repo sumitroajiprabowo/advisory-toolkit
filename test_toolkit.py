@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unittest
 
+from advisory_finder import detect_unreviewed_missing_affected
 from osv_utils import (
     extract_github_repo,
     find_newer_tags_same_major,
@@ -14,6 +15,35 @@ from validate_osv import validate_osv_record
 
 
 class TestAdvisoryToolkit(unittest.TestCase):
+    def test_detect_unreviewed_missing_affected(self) -> None:
+        adv = {
+            "ghsa_id": "GHSA-w76r-grxx-q5xx",
+            "cve_id": "CVE-2026-150443",
+            "severity": "critical",
+            "published_at": "2026-12-11T21:32:55Z",
+            "summary": "tedious from 1.3.0 before 20.4.2 contains an SQL injection",
+            "vulnerabilities": [],
+            "references": [
+                "https://github.com/tediousjs/tedious/commit/5eac2cb12cb63bea4cbca5d9ec9c6cfc6cccf8d9"
+            ],
+            "html_url": "https://github.com/advisories/GHSA-w76r-grxx-q5xx",
+        }
+        import advisory_finder
+
+        orig = advisory_finder.has_open_pr
+        advisory_finder.has_open_pr = lambda _: False
+        try:
+            hit = detect_unreviewed_missing_affected(adv)
+        finally:
+            advisory_finder.has_open_pr = orig
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(hit["repo"], "tediousjs/tedious")
+        self.assertEqual(hit["inferred_introduced"], "1.3.0")
+        self.assertEqual(hit["inferred_fixed"], "20.4.2")
+        self.assertIsNone(
+            detect_unreviewed_missing_affected({**adv, "vulnerabilities": [{}]})
+        )
     def test_parse_semver(self) -> None:
         self.assertEqual(parse_semver("v1.4.8"), (1, 4, 8, ""))
         self.assertEqual(parse_semver("2.0.1-rc1"), (2, 0, 1, "rc1"))

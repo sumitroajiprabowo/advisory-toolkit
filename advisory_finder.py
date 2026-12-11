@@ -23,7 +23,51 @@ from osv_utils import (
 
 
 DEFAULT_ECOSYSTEMS = ["go", "npm", "pip", "rust", "composer", "maven", "rubygems"]
+SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 TRAILING_RANGE_RE = re.compile(r"<=\s*([0-9]+\.[0-9]+\.[0-9]+)$")
+UNREVIEWED_RANGE_RE = re.compile(
+    r"(?:from\s+([0-9][0-9A-Za-z._-]*)\s+)?before\s+([0-9][0-9A-Za-z._-]*)",
+    re.IGNORECASE,
+)
+
+
+def detect_unreviewed_missing_affected(
+    adv: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Pattern 5: Detect unreviewed advisories with empty vulnerabilities and fix/repo refs."""
+    if adv.get("vulnerabilities"):
+        return None
+    ghsa_id = adv.get("ghsa_id", "")
+    refs = adv.get("references") or []
+    repo = extract_github_repo(adv, "")
+    if not repo:
+        return None
+    has_evidence = any(
+        "/commit/" in r
+        or "/pull/" in r
+        or "/releases/tag/" in r
+        or "/security/advisories/GHSA-" in r
+        for r in refs
+        if isinstance(r, str)
+    )
+    if not has_evidence or has_open_pr(ghsa_id):
+        return None
+
+    details = " ".join(filter(None, [adv.get("summary") or "", adv.get("description") or ""]))
+    range_match = UNREVIEWED_RANGE_RE.search(details)
+    return {
+        "pattern": "unreviewed_missing_affected",
+        "ghsa_id": ghsa_id,
+        "cve_id": adv.get("cve_id"),
+        "severity": (adv.get("severity") or "").lower(),
+        "published_at": adv.get("published_at"),
+        "summary": adv.get("summary"),
+        "repo": repo,
+        "inferred_introduced": range_match.group(1) if range_match else None,
+        "inferred_fixed": range_match.group(2) if range_match else None,
+        "references": refs,
+        "advisory_url": adv.get("html_url"),
+    }
 
 
 def detect_trailing_last_affected(
@@ -184,6 +228,37 @@ def scan_ecosystem(
     return results
 
 
+def scan_unreviewed(
+    pages: int,
+    published: str,
+    max_candidates: int,
+) -> list[dict[str, Any]]:
+    """Scan unreviewed advisories missing Dependabot affected package metadata."""
+    results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    next_path: str | None = (
+        f"advisories?type=unreviewed&published={urllib.parse.quote(published)}&per_page=100"
+    )
+    for _ in range(pages):
+        if not next_path or len(results) >= max_candidates:
+            break
+        advisories, next_path = gh_api_with_next(next_path)
+        if not isinstance(advisories, list) or not advisories:
+            break
+        for adv in advisories:
+            ghsa_id = adv.get("ghsa_id", "")
+            if not ghsa_id or ghsa_id in seen_ids or adv.get("withdrawn_at"):
+                continue
+            hit = detect_unreviewed_missing_affected(adv)
+            if hit:
+                seen_ids.add(ghsa_id)
+                results.append(hit)
+                if len(results) >= max_candidates:
+                    break
+    results.sort(key=lambda item: SEVERITY_RANK.get(item.get("severity") or "", 9))
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ecosystems", nargs="+", default=DEFAULT_ECOSYSTEMS)
@@ -191,7 +266,12 @@ def main() -> int:
         "--patterns",
         nargs="+",
         default=["trailing_last_affected", "missing_cwe", "missing_fix_ref"],
-        choices=["trailing_last_affected", "missing_cwe", "missing_fix_ref"],
+        choices=[
+            "trailing_last_affected",
+            "missing_cwe",
+            "missing_fix_ref",
+            "unreviewed_missing_affected",
+        ],
     )
     parser.add_argument("--pages", type=int, default=2)
     parser.add_argument("--published", default="2026-01-01..2026-08-01")
@@ -201,13 +281,23 @@ def main() -> int:
 
     all_results: list[dict[str, Any]] = []
     patterns = set(args.patterns)
-    for eco in args.ecosystems:
+    reviewed_patterns = patterns - {"unreviewed_missing_affected"}
+    if reviewed_patterns:
+        for eco in args.ecosystems:
+            print(
+                f"Scanning {eco} ({args.published}, patterns={sorted(reviewed_patterns)}, up to {args.pages} pages)...",
+                file=sys.stderr,
+            )
+            all_results.extend(
+                scan_ecosystem(eco, reviewed_patterns, args.pages, args.published, args.max_per_eco)
+            )
+    if "unreviewed_missing_affected" in patterns:
         print(
-            f"Scanning {eco} ({args.published}, patterns={sorted(patterns)}, up to {args.pages} pages)...",
+            f"Scanning unreviewed ({args.published}, up to {args.pages} pages)...",
             file=sys.stderr,
         )
         all_results.extend(
-            scan_ecosystem(eco, patterns, args.pages, args.published, args.max_per_eco)
+            scan_unreviewed(args.pages, args.published, args.max_per_eco * len(args.ecosystems))
         )
 
     payload = json.dumps(all_results, indent=2)
