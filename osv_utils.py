@@ -12,6 +12,10 @@ from typing import Any
 
 
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+REPO_ADVISORY_RE = re.compile(
+    r"^https://github\.com/([^/]+/[^/]+)/security/advisories/"
+    r"(GHSA-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4}-[23456789cfghjmpqrvwx]{4})$"
+)
 
 
 def gh_api(path: str) -> Any:
@@ -103,6 +107,11 @@ def has_open_pr(ghsa_id: str) -> bool:
         f"search/issues?q=repo:github/advisory-database+is:pr+is:open+{ghsa_id}"
     )
     return bool(data and data.get("total_count", 0) > 0)
+
+
+def fetch_repo_security_advisory(repo: str, ghsa_id: str) -> dict[str, Any] | None:
+    """Fetch repository-level published security advisory metadata if accessible."""
+    return gh_api(f"repos/{repo}/security-advisories/{ghsa_id}")
 
 
 def get_matching_tags(repo: str, major: int) -> list[str]:

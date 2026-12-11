@@ -24,8 +24,8 @@ CLI toolkit for discovering, validating, and monitoring high-quality contributio
 # Run unit tests
 python3 -m unittest discover -v
 
-# Monitor PRs, CI checks, reviews, stale age, and Analyst credits
-python3 pr_monitor.py --check-credits
+# Monitor PRs, CI checks, reviews, stale age, Analyst credits, and profile Highlights
+python3 pr_monitor.py --check-credits --check-profile
 
 # Scan ecosystems for trailing last_affected or metadata gaps
 python3 advisory_finder.py --ecosystems go npm pip rust --pages 2 --max-per-eco 5

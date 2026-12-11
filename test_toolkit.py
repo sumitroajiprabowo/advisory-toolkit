@@ -10,7 +10,11 @@ from osv_utils import (
     find_newer_tags_same_major,
     parse_semver,
 )
-from pr_monitor import summarize_checks
+from pr_monitor import (
+    parse_profile_highlights,
+    summarize_checks,
+    summarize_copilot_review,
+)
 from validate_osv import validate_osv_record
 
 
@@ -110,6 +114,80 @@ class TestAdvisoryToolkit(unittest.TestCase):
             {"conclusion": "SUCCESS"},
         ]
         self.assertEqual(summarize_checks(rollup), "2/2 ok")
+
+    def test_summarize_copilot_review(self) -> None:
+        self.assertEqual(summarize_copilot_review([]), "none")
+        self.assertEqual(
+            summarize_copilot_review(
+                [{"author": {"login": "copilot-pull-request-reviewer"}, "body": "### 🟢 Approval recommended"}]
+            ),
+            "approval_recommended",
+        )
+        self.assertEqual(
+            summarize_copilot_review(
+                [{"author": {"login": "copilot-pull-request-reviewer"}, "body": "### 🟡 Changes recommended"}]
+            ),
+            "changes_recommended",
+        )
+        self.assertEqual(
+            summarize_copilot_review(
+                [{"author": {"login": "copilot-pull-request-reviewer"}, "body": "### 🔵 Needs a closer look"}]
+            ),
+            "needs_closer_look",
+        )
+
+    def test_parse_profile_highlights(self) -> None:
+        html = (
+            '<h2 class="h4 mb-2">Highlights</h2><ul class="list-style-none">'
+            '<li><a href="#">Developer Program Member</a></li>'
+            '<li><span>Pro</span></li>'
+            '<li><span>GitHub Security Advisory contributor</span></li>'
+            "</ul>"
+            '<img src="https://github.githubassets.com/assets/galaxy-brain-gold-abc.png" />'
+            '<span class="Label achievement-tier-label">x4</span>'
+        )
+        parsed = parse_profile_highlights(html)
+        self.assertTrue(parsed["has_advisory_highlight"])
+        self.assertEqual(parsed["galaxy_brain"], "gold (x4)")
+        self.assertEqual(len(parsed["highlights"]), 3)
+
+    def test_detect_unreviewed_enriches_repo_advisory(self) -> None:
+        import advisory_finder
+
+        adv = {
+            "ghsa_id": "GHSA-rj7v-7prw-7x7r",
+            "cve_id": "CVE-2026-150350",
+            "severity": "critical",
+            "published_at": "2026-12-11T21:32:49Z",
+            "summary": "Incus before 7.7.0 contains an authorization bypass",
+            "vulnerabilities": [],
+            "references": ["https://github.com/lxc/incus/security/advisories/GHSA-hm9p-jjr8-3jp8"],
+            "html_url": "https://github.com/advisories/GHSA-rj7v-7prw-7x7r",
+        }
+        orig_pr = advisory_finder.has_open_pr
+        orig_fetch = advisory_finder.fetch_repo_security_advisory
+        advisory_finder.has_open_pr = lambda _: False
+        advisory_finder.fetch_repo_security_advisory = lambda repo, gid: {
+            "vulnerabilities": [
+                {
+                    "package": {"ecosystem": "go", "name": "github.com/lxc/incus/v7/cmd/incusd"},
+                    "vulnerable_version_range": "< v7.7.0",
+                    "patched_versions": ">= v7.7.0",
+                }
+            ]
+        }
+        try:
+            hit = detect_unreviewed_missing_affected(adv)
+        finally:
+            advisory_finder.has_open_pr = orig_pr
+            advisory_finder.fetch_repo_security_advisory = orig_fetch
+        self.assertIsNotNone(hit)
+        assert hit is not None
+        self.assertEqual(len(hit["repo_advisory_vulnerabilities"]), 1)
+        self.assertEqual(
+            hit["repo_advisory_vulnerabilities"][0]["package"],
+            "github.com/lxc/incus/v7/cmd/incusd",
+        )
 
 
 def json_clone(obj: dict) -> dict:

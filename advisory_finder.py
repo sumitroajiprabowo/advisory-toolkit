@@ -11,7 +11,9 @@ import urllib.parse
 from typing import Any
 
 from osv_utils import (
+    REPO_ADVISORY_RE,
     extract_github_repo,
+    fetch_repo_security_advisory,
     find_newer_tags_same_major,
     get_matching_tags,
     get_registry_versions,
@@ -55,7 +57,30 @@ def detect_unreviewed_missing_affected(
 
     details = " ".join(filter(None, [adv.get("summary") or "", adv.get("description") or ""]))
     range_match = UNREVIEWED_RANGE_RE.search(details)
-    return {
+
+    repo_adv_vulns: list[dict[str, Any]] = []
+    for ref in refs:
+        if not isinstance(ref, str):
+            continue
+        m = REPO_ADVISORY_RE.match(ref)
+        if not m:
+            continue
+        repo_adv = fetch_repo_security_advisory(m.group(1), m.group(2))
+        if not isinstance(repo_adv, dict):
+            continue
+        for v in repo_adv.get("vulnerabilities") or []:
+            pkg = v.get("package") or {}
+            repo_adv_vulns.append(
+                {
+                    "source_ghsa": m.group(2),
+                    "ecosystem": pkg.get("ecosystem"),
+                    "package": pkg.get("name"),
+                    "vulnerable_version_range": v.get("vulnerable_version_range"),
+                    "patched_versions": v.get("patched_versions"),
+                }
+            )
+
+    result: dict[str, Any] = {
         "pattern": "unreviewed_missing_affected",
         "ghsa_id": ghsa_id,
         "cve_id": adv.get("cve_id"),
@@ -68,6 +93,9 @@ def detect_unreviewed_missing_affected(
         "references": refs,
         "advisory_url": adv.get("html_url"),
     }
+    if repo_adv_vulns:
+        result["repo_advisory_vulnerabilities"] = repo_adv_vulns
+    return result
 
 
 def detect_trailing_last_affected(
